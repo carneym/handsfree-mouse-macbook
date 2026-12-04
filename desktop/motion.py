@@ -35,8 +35,8 @@ def seconds(previous: Sample, current: Sample) -> float:
     return ((current.timestamp - previous.timestamp) & 0xFFFFFFFF) / 1_000_000
 
 
-def zero_gyro(samples: list[Sample]) -> Vec:
-    if (len(samples) < 60 or seconds(samples[0], samples[-1]) < 1.9
+def zero_gyro(samples: list[Sample], *, min_samples: int = 60) -> Vec:
+    if (len(samples) < min_samples or seconds(samples[0], samples[-1]) < 1.9
             or any(not 0 < seconds(a, b) <= .06 for a, b in zip(samples, samples[1:]))
             or any(not math.isfinite(v) for s in samples for v in (*s.accel, *s.gyro))):
         raise ValueError("Waiting for a continuous steady reading.")

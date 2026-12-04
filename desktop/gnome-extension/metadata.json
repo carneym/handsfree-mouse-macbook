@@ -1,0 +1,7 @@
+{
+  "uuid": "head-mouse-badge@carneym.github",
+  "name": "Head Mouse",
+  "description": "Control Head Mouse from the top bar and show the action and dwell countdown beside the pointer.",
+  "shell-version": ["50"],
+  "url": "https://github.com/carneym/handsfree-mouse-macbook"
+}
