@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import math
+import os
 import queue
 import sys
 import threading
@@ -19,10 +20,15 @@ from preferences import load_profile, save_profile
 from dwell import DwellClick
 from serial_feed import SerialFeed
 from mode_indicator import MODE_STYLE, MacModeBadge
+from gnome_badge import GnomeModeBadge, gnome_badge_available
 from ble_feed import BleFeed, discover, check_bluetooth_usage
 from sound_click import SoundClick, SoundFrame
 from scroll_motion import TiltScroll
 from guided_calibration import GuidedCalibration
+from linux_pointer import LinuxPointer
+from airpods_feed import AirPodsFeed, discover_airpods
+
+AIRPODS = "AirPods Pro"
 
 MODE_SETS = {"Mode 1": ("Click", "Drag", "Scroll"),
              "Mode 2": ("Click", "Double click", "Right click")}
@@ -34,6 +40,13 @@ PROMPTS = {
     "right": "Face forward. At GO, turn slightly right, then hold.",
     "down": "Face forward. At GO, nod slightly down, then hold.",
 }
+
+
+def mouse_button(controller, *, right=False):
+    if isinstance(controller, LinuxPointer):
+        return controller.button(right)
+    from pynput.mouse import Button
+    return Button.right if right else Button.left
 
 
 class HeadMouse:
@@ -55,6 +68,8 @@ class HeadMouse:
         self.transport = tk.StringVar(value="USB")
         self.ble_results = queue.Queue()
         self.ble_devices = {}
+        self.airpods_devices = {}
+        self.selected_transport = "USB"
         self.scanning = False
         self.auto_connect = False
         self.ble_address = self.ble_name = None
@@ -140,8 +155,11 @@ class HeadMouse:
         connection = ttk.Frame(panel)
         connection.grid(row=1, column=0, sticky="ew", pady=(0, 12))
         connection.columnconfigure(1, weight=1)
-        self.transport_picker = ttk.Combobox(connection, width=9, state="readonly",
-                                             textvariable=self.transport, values=("USB", "Bluetooth"))
+        transports = ("USB", "Bluetooth")
+        if sys.platform == "linux":
+            transports += (AIRPODS,)
+        self.transport_picker = ttk.Combobox(connection, width=12, state="readonly",
+                                             textvariable=self.transport, values=transports)
         self.transport_picker.grid(row=0, column=0, padx=(0, 6))
         self.transport_picker.bind("<<ComboboxSelected>>", lambda _event: self.select_transport())
         self.ports = ttk.Combobox(connection, width=23, state="readonly")
@@ -203,10 +221,10 @@ class HeadMouse:
         dwell_panel = ttk.Frame(movement)
         dwell_panel.grid(row=3, column=0, sticky="ew", pady=(8, 0))
         ttk.Label(dwell_panel, text="Click method").grid(row=0, column=0, sticky="w", padx=(0, 12))
-        method_picker = ttk.Combobox(dwell_panel, textvariable=self.click_method,
+        self.method_picker = ttk.Combobox(dwell_panel, textvariable=self.click_method,
                                     values=("Dwell", "Sound"), state="readonly", width=7)
-        method_picker.grid(row=0, column=1, padx=(0, 8))
-        method_picker.bind("<<ComboboxSelected>>", lambda _event: self.change_click_method())
+        self.method_picker.grid(row=0, column=1, padx=(0, 8))
+        self.method_picker.bind("<<ComboboxSelected>>", lambda _event: self.change_click_method())
         self.dwell_controls = ttk.Frame(dwell_panel)
         self.dwell_controls.grid(row=0, column=2)
         ttk.Label(self.dwell_controls, text="Hold for").grid(row=0, column=0)
@@ -244,8 +262,9 @@ class HeadMouse:
         ttk.Button(gesture_panel, text="Edit gestures…", command=self.edit_gestures).grid(row=0, column=3)
         ttk.Label(gesture_panel, textvariable=self.gesture_status, style="Hint.TLabel").grid(
             row=1, columnspan=3, sticky="w", pady=(4, 0))
-        ttk.Checkbutton(gesture_panel, text="Mode icon + timer", variable=self.mode_badge_enabled,
-                        command=self.update_mode_indicator).grid(row=1, column=3, sticky="w", pady=(4, 0))
+        if self.mode_badge_type() is not None:
+            ttk.Checkbutton(gesture_panel, text="Mode icon + timer", variable=self.mode_badge_enabled,
+                            command=self.update_mode_indicator).grid(row=1, column=3, sticky="w", pady=(4, 0))
 
         tuning = ttk.Frame(panel)
         tuning.grid(row=4, column=0, sticky="ew")
@@ -272,7 +291,7 @@ class HeadMouse:
         self.sensor_label = ttk.Label(panel, textvariable=self.telemetry, style="Hint.TLabel")
         self.sensor_label.grid(row=6, column=0, sticky="w", pady=(4, 0))
         self.sensor_label.grid_remove()
-        ttk.Label(panel, text="USB or Bluetooth · settings are saved on this computer",
+        ttk.Label(panel, text="Settings are saved on this computer",
                   style="Hint.TLabel").grid(row=7, column=0, sticky="w", pady=(10, 0))
         root.bind("<Escape>", lambda _event: self.dismiss_guided() if getattr(self, "guided", None) else self.cancel_capture() if self.capture else self.pause())
         root.bind("<KeyPress-r>", self.recenter_key)
@@ -288,6 +307,13 @@ class HeadMouse:
                 self.menu_bar = MenuBarBridge(self)
             except Exception as error:
                 self.notice.set(f"Menu bar unavailable. Full setup is still available. {error}")
+        elif self.mode_badge_type() is GnomeModeBadge:
+            try:
+                from gnome_menu import GnomeMenu
+                self.menu_bar = GnomeMenu(self)
+            except OSError:
+                # A second instance or unavailable runtime can still use setup.
+                pass
         self.poll()
 
     @property
@@ -349,8 +375,12 @@ class HeadMouse:
             self.guided.fail(message, restart=True)
             self.update_buttons()
 
+    def show_setup(self):
+        self.root.deiconify()
+        self.root.lift()
+
     def hide_setup(self):
-        if self.menu_bar:
+        if self.menu_bar and (sys.platform == "darwin" or self.menu_bar.can_reopen()):
             self.root.withdraw()
         else:
             self.close()
@@ -380,17 +410,20 @@ class HeadMouse:
             # Keep the last complete mounting while a fresh capture is underway.
             profile = load_profile()
             right, down = self.right, self.down
-            if right is None or down is None:
+            airpods = self.connection_name() == AIRPODS
+            if airpods or right is None or down is None:
                 right = profile.get("right") if profile else None
                 down = profile.get("down") if profile else None
             duration = self.dwell_duration()
             if duration is None:
                 return
+            click_method = (profile or {}).get("click_method", "Dwell") if airpods else self.click_method.get()
+            transport = (profile or {}).get("transport", "USB") if airpods else self.transport.get()
             save_profile(self.gain.get(), self.deadzone.get(), right, down, dwell_seconds=duration,
                          sensitivity=self.sensitivity.get(), gestures=self.gestures.rules,
                          ble_address=self.ble_address, ble_name=self.ble_name,
-                         click_method=self.click_method.get(), sound_threshold=self.sound_threshold.get(),
-                         mode_set=self.mode_set.get(), transport=self.transport.get())
+                         click_method=click_method, sound_threshold=self.sound_threshold.get(),
+                         mode_set=self.mode_set.get(), transport=transport)
             self.profile_error = ""
         except tk.TclError:
             return  # A spinbox edit may temporarily be empty.
@@ -457,8 +490,7 @@ class HeadMouse:
         if self.dragging:
             controller = self.drag_mouse
             if controller:
-                from pynput.mouse import Button
-                controller.release(Button.left)
+                controller.release(mouse_button(controller))
             self.dragging = False
             self.drag_mouse = None
 
@@ -486,6 +518,9 @@ class HeadMouse:
             self.save_preferences()
 
     def open_sound_setup(self):
+        if self.connection_name() == AIRPODS:
+            self.notice.set("Use Dwell for AirPods Pro clicking.")
+            return
         if getattr(self, "guided", None):
             self.dismiss_guided()
         self.pause()
@@ -569,18 +604,16 @@ class HeadMouse:
             else:
                 self.dragging = True
                 if not self.practice.get():
-                    from pynput.mouse import Button
                     self.drag_mouse = self.mouse
-                    self.mouse.press(Button.left)
+                    self.mouse.press(mouse_button(self.mouse))
             self.dwell_status.set("Holding · click again to drop" if self.dragging else "Released")
         elif self.practice.get():
             self.practice_clicks += 1
             self.canvas.itemconfigure("practice-count", text=f"Practice actions {self.practice_clicks} · {self.action_mode.get()}")
             self.dwell_status.set(f"Practice: {self.action_mode.get()}")
         else:
-            from pynput.mouse import Button
             mode = self.action_mode.get()
-            button = Button.right if mode == "Right click" else Button.left
+            button = mouse_button(self.mouse, right=mode == "Right click")
             self.mouse.click(button, 2) if mode == "Double click" else self.mouse.click(button)
             self.dwell_status.set({"Click": "Clicked", "Double click": "Double clicked",
                                    "Right click": "Right clicked"}[mode])
@@ -652,17 +685,26 @@ class HeadMouse:
                                  self.gestures.progress_text))
         return self.gestures.busy or bool(action)
 
+    @staticmethod
+    def mode_badge_type():
+        if sys.platform == "darwin":
+            return MacModeBadge
+        if sys.platform == "linux" and gnome_badge_available():
+            return GnomeModeBadge
+        return None
+
     def update_mode_indicator(self):
         mode = self.action_mode.get()
         colour, title = MODE_STYLE[mode]
         self.canvas.itemconfigure("crosshair", fill=colour)
         self.canvas.itemconfigure("mode-label", fill=colour, text=title)
-        if (self.active or self.recentering) and not self.practice.get() and self.mode_badge_enabled.get() and not self.badge_failed:
+        badge_type = self.mode_badge_type()
+        if ((self.mode_badge is not None or badge_type is not None)
+                and (self.active or self.recentering) and not self.practice.get()
+                and self.mode_badge_enabled.get() and not self.badge_failed):
             try:
                 if self.mode_badge is None:
-                    if sys.platform != "darwin":
-                        raise RuntimeError("The pointer badge is currently available on macOS")
-                    self.mode_badge = MacModeBadge()
+                    self.mode_badge = badge_type()
                 timer = (self.active and self.dwell_enabled.get() and self.click_method.get() == "Dwell"
                          and mode not in ("Page", "Scroll") and not self.capture and not self.recentering)
                 progress = self.dwell.progress if timer and not self.dwell.waiting_for_movement else 0
@@ -727,10 +769,26 @@ class HeadMouse:
     def select_transport(self):
         if self.feed:
             self.disconnect("Connection changed. Control paused.")
+        source = self.connection_name()
+        if source == AIRPODS or self.selected_transport == AIRPODS:
+            self.reset_source_settings()
+        self.selected_transport = source
+        self.ports["values"] = ()
         self.ports.set("")
+        self.auto_connect = self.auto_connect and source == "Bluetooth"
         self.connect.configure(text=f"Connect {self.connection_name()}")
         self.connection_status.set(f"{self.connection_name()} · disconnected")
         self.refresh_devices()
+
+    def reset_source_settings(self):
+        airpods = self.connection_name() == AIRPODS
+        self.restore_profile()
+        if airpods:
+            self.right = self.down = None
+            self.click_method.set("Dwell")
+        self.method_picker.configure(state="disabled" if airpods else "readonly")
+        self.change_click_method(save=False)
+        self.update_buttons()
 
     def refresh_devices(self):
         if self.connection_name() == "USB":
@@ -739,25 +797,38 @@ class HeadMouse:
         if self.feed or self.scanning:
             return
         self.scanning = True
-        self.notice.set("Looking for Head Mouse over Bluetooth…")
+        source = self.connection_name()
+        self.notice.set("Looking for paired AirPods Pro…" if source == AIRPODS
+                        else "Looking for Head Mouse over Bluetooth…")
         def scan():
             try:
-                result, error = asyncio.run(discover()), None
+                result = discover_airpods() if source == AIRPODS else asyncio.run(discover())
+                error = None
             except Exception as exc:
                 result, error = [], str(exc)
-            self.ble_results.put((result, error))
+            self.ble_results.put((source, result, error))
         threading.Thread(target=scan, daemon=True).start()
 
     def process_discovery(self):
         try:
-            results, error = self.ble_results.get_nowait()
+            source, results, error = self.ble_results.get_nowait()
         except queue.Empty:
             return
         self.scanning = False
-        if self.connection_name() != "Bluetooth" or self.feed:
+        if self.feed:
+            return
+        if self.connection_name() != source:
+            self.refresh_devices()
             return
         if error:
             self.notice.set(f"Bluetooth scan failed. {error}")
+            return
+        if source == AIRPODS:
+            self.airpods_devices = {f"{name} · {device.address[-8:]}": device for device, name in results}
+            self.ports["values"] = list(self.airpods_devices)
+            self.ports.set(next(iter(self.airpods_devices), ""))
+            self.notice.set("Select your AirPods Pro, then Connect AirPods Pro." if results else
+                            "Pair your AirPods Pro in Ubuntu Bluetooth settings, then click Find device.")
             return
         self.ble_devices = {f"{name} · {device.address[-8:]}": device for device, name in results}
         self.ports["values"] = list(self.ble_devices)
@@ -913,10 +984,19 @@ class HeadMouse:
             return
         device = self.ports.get()
         if not device:
-            self.notice.set("Power the XIAO, then click Find device and select it.")
+            self.notice.set("Pair your AirPods Pro in Ubuntu Bluetooth settings, then click Find device."
+                            if self.connection_name() == AIRPODS else
+                            "Power the XIAO, then click Find device and select it.")
             return
         try:
-            if self.connection_name() == "Bluetooth":
+            if self.connection_name() == AIRPODS:
+                selected = self.airpods_devices.get(device)
+                if selected is None:
+                    self.notice.set("Click Find device and select your AirPods Pro.")
+                    return
+                self.reset_source_settings()
+                self.feed = AirPodsFeed(selected)
+            elif self.connection_name() == "Bluetooth":
                 check_bluetooth_usage()
                 selected = self.ble_devices.get(device)
                 if selected is None:
@@ -936,7 +1016,9 @@ class HeadMouse:
         self.sync_microphone()
         self.transport_picker.configure(state="disabled")
         self.connection_status.set(f"{self.connection_name()} · connecting")
-        self.notice.set("Waiting for the XIAO. Bluetooth may ask you to approve pairing.")
+        self.notice.set("Waiting for AirPods motion. Wear both earbuds and check that Ubuntu shows them connected."
+                        if self.connection_name() == AIRPODS else
+                        "Waiting for the XIAO. Bluetooth may ask you to approve pairing.")
         self.update_buttons()
 
     def disconnect(self, message):
@@ -955,7 +1037,10 @@ class HeadMouse:
                 port.close()
             except OSError:
                 pass
-        self.restore_profile()
+        if self.connection_name() == AIRPODS:
+            self.reset_source_settings()
+        else:
+            self.restore_profile()
         self.connect.configure(text=f"Connect {self.connection_name()}")
         self.ports.configure(state="readonly")
         self.transport_picker.configure(state="readonly")
@@ -975,6 +1060,8 @@ class HeadMouse:
         self.disconnect("")
         if self.mode_badge:
             self.mode_badge.close()
+        if isinstance(self.mouse, LinuxPointer):
+            self.mouse.close()
         self.root.destroy()
 
     def update_buttons(self):
@@ -1052,10 +1139,14 @@ class HeadMouse:
                         "→ Privacy & Security → Accessibility, then turn Computer control on again."
                     )
                     return
+            if isinstance(self.mouse, LinuxPointer) and self.mouse.closed:
+                self.mouse = None
             if not self.practice.get() and self.mouse is None:
                 if sys.platform == "darwin":
                     from macos_pointer import create_controller
                     self.mouse = create_controller()
+                elif sys.platform == "linux":
+                    self.mouse = LinuxPointer()
                 else:
                     from pynput.mouse import Controller
                     self.mouse = Controller()
@@ -1112,8 +1203,9 @@ class HeadMouse:
                 self.capture = None
                 self.rezero = False
                 self.progress["value"] = 0
-                self.notice.set("Could not find a steady reading yet. Rest your head or support the device, "
-                                "let the USB cable hang loosely, then try Hold still again.")
+                guidance = ("Keep both earbuds in place" if self.connection_name() == AIRPODS
+                            else "Rest your head or support the device, let the USB cable hang loosely")
+                self.notice.set(f"Could not find a steady reading yet. {guidance}, then try Hold still again.")
                 self.update_buttons()
                 return
         duration = 2 if step == "zero" else 3
@@ -1129,7 +1221,7 @@ class HeadMouse:
                 return
             self.zero_check_at = now + .15
             try:
-                zero_gyro(samples)
+                bias = zero_gyro(samples, min_samples=34 if self.connection_name() == AIRPODS else 60)
             except ValueError:
                 self.notice.set("Let your head settle · checking automatically… "
                                 f"{max(1, math.ceil(15 - (now - starts_at)))} seconds remaining.")
@@ -1137,7 +1229,7 @@ class HeadMouse:
         self.capture = None
         try:
             if step == "zero":
-                self.bias = zero_gyro(samples)
+                self.bias = bias
                 if self.rezero and self.right is not None and self.down is not None:
                     self.motion = PointerMotion(self.bias, self.right, self.down)
                     self.notice.set("Drift zeroed. Mounting axes kept. Press Start when ready.")
@@ -1220,12 +1312,15 @@ class HeadMouse:
                 self.last_rx = received
                 if self.motion:
                     self.notice.set("Readings restored. Press Start when ready.")
+                elif self.connection_name() == AIRPODS:
+                    self.notice.set("AirPods motion ready. Start with Hold still, then Turn right and Nod down.")
                 elif self.right is not None and self.down is not None:
                     self.notice.set("Saved mounting loaded. Click Re-zero drift and hold still. "
                                     "Repeat all three steps if the mounting changed.")
                 else:
                     self.notice.set("XIAO connected. Click 1. Hold still to begin calibration.")
-                self.connection_status.set(f"{self.connection_name()} · XIAO connected")
+                self.connection_status.set("AirPods Pro · connected" if self.connection_name() == AIRPODS else
+                                           f"{self.connection_name()} · XIAO connected")
                 self.update_buttons()
             self.last_rx = received
             previous = self.last_sample
@@ -1330,6 +1425,7 @@ class HeadMouse:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--show-setup", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--port", help="USB serial port to connect when the app opens")
     parser.add_argument("--menu-helper", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--self-check", action="store_true", help="Verify bundled components without connecting or controlling the mouse")
@@ -1339,16 +1435,31 @@ if __name__ == "__main__":
     parser.add_argument("--check-sound", action="store_true", help="Check XIAO microphone features and motion without mouse input")
     parser.add_argument("--sound-setup", action="store_true", help="Open the non-clicking sound test")
     args = parser.parse_args()
+    if args.show_setup and sys.platform == "linux":
+        from gnome_menu import show_running_app
+        if show_running_app():
+            raise SystemExit(0)
     if args.menu_helper:
         from menu_bar import run_child
         run_child()
         raise SystemExit(0)
     if args.self_check:
+        if sys.platform != "darwin":
+            parser.error("--self-check is for the packaged macOS app. On Linux, use --diagnose.")
         import json
         from packaged_checks import run_checks
         print(json.dumps(run_checks(), indent=2))
         raise SystemExit(0)
     if args.diagnose:
+        if sys.platform == "linux":
+            from importlib.util import find_spec
+
+            print("Python:", sys.executable)
+            print("Desktop session:", os.environ.get("XDG_SESSION_TYPE", "unknown"))
+            print("evdev available:", find_spec("evdev") is not None)
+            print("/dev/uinput accessible:", os.access("/dev/uinput", os.R_OK | os.W_OK))
+            print("USB serial ports:", ", ".join(port.device for port in list_ports.comports()) or "none")
+            raise SystemExit(0)
         from Foundation import NSBundle
         print("Bundle:", NSBundle.mainBundle().bundlePath())
         print("Bluetooth usage:", NSBundle.mainBundle().objectForInfoDictionaryKey_("NSBluetoothAlwaysUsageDescription"))
@@ -1373,7 +1484,7 @@ if __name__ == "__main__":
         app.click_method.set("Sound")
         app.change_click_method()
         window.after(500, app.open_sound_setup)
-    if app.menu_bar and not args.sound_setup:
+    if sys.platform == "darwin" and app.menu_bar and not args.sound_setup:
         window.withdraw()
         window.after(500, app.menu_bar.toggle)
     else:

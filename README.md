@@ -1,12 +1,13 @@
 # Handsfree Mouse
 
-Control a Mac pointer with small head turns and nods using a **Seeed Studio XIAO nRF52840 Sense** mounted on glasses or an ear clip. A menu bar app connects over USB or Bluetooth, guides calibration, and provides dwell or mouth-sound clicking, scrolling and gesture controls.
+Control a desktop pointer with small head turns and nods using a **Seeed Studio XIAO nRF52840 Sense** mounted on glasses or an ear clip. The desktop app connects over USB or Bluetooth, guides calibration, and provides dwell or mouth-sound clicking, scrolling and gesture controls.
 
 The current desktop app is named **Head Mouse**. This repository is **Handsfree Mouse**; the existing app name, Bluetooth device name and saved-settings paths are retained for compatibility.
 
 ## Project status
 
 - **Working:** macOS app, XIAO USB/Bluetooth sensor firmware, guided calibration, pointer movement, clicking, dragging, scrolling and gestures.
+- **Linux source port:** desktop setup window with USB, Bluetooth via BlueZ and pointer control via uinput. See [Linux setup](#run-on-linux).
 - **Current app release:** 1.4.0, packaged for **Apple silicon Macs running macOS 14 or later**.
 - **Included:** browser simulator, an optional arcade practice game and prototype glasses-mount enclosure files.
 - **Planned:** direct Bluetooth mouse firmware and an iPad companion app. **The current firmware is not a standalone Bluetooth mouse, and the Mac app does not run on iPadOS.**
@@ -20,12 +21,12 @@ Head movement / mouth sound
           ↓
 XIAO Sense IMU / microphone
           ↓ USB or encrypted Bluetooth sensor data
-Mac app: calibration → filtering → gestures / click detection
+Desktop app: calibration → filtering → gestures / click detection
           ↓
-macOS pointer, mouse buttons and scrolling
+System pointer, mouse buttons and scrolling
 ```
 
-The Mac performs the motion and click processing and must remain running. USB and Bluetooth use the same processing engine. The Bluetooth firmware currently supports one connected host at a time.
+Keep the desktop app running for motion and click processing. USB and Bluetooth use the same processing engine. The Bluetooth firmware currently supports one connected host at a time.
 
 ## Hardware
 
@@ -96,7 +97,70 @@ Sound detection uses short transient/envelope measurements, not a trained speech
 
 The XIAO microphone runs only when Sound mode or sound testing requests it. Firmware sends short summaries such as peak and RMS levels. **Raw audio is not transmitted, recorded or uploaded by the application.** The computer’s microphone is not used.
 
-## Run from source
+## Run on Linux
+
+The same XIAO Sense firmware works with the Linux source launcher. The app opens a setup window on Linux and uses a virtual mouse for Wayland and X11. The setup window provides the calibration prompts, mode and dwell status. On Ubuntu GNOME 50, you can also install the pointer badge described below.
+
+On Ubuntu or Debian, install Python and Tk, then create a virtual environment:
+
+```sh
+sudo apt install python3-tk python3-venv python3-dev build-essential linux-libc-dev
+python3 -m venv .venv
+.venv/bin/python -m pip install -r desktop/requirements.txt
+```
+
+Computer control requires read/write access to `/dev/uinput`. The following one-time setup loads the kernel module and grants access to the current user through a dedicated group. Membership grants the ability to generate virtual input events.
+
+```sh
+sudo groupadd -f headmouse
+sudo usermod -aG headmouse "$(id -un)"
+printf '%s\n' 'KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="headmouse", MODE="0660"' | sudo tee /etc/udev/rules.d/99-headmouse-uinput.rules
+printf '%s\n' uinput | sudo tee /etc/modules-load.d/headmouse.conf
+sudo modprobe uinput
+sudo udevadm control --reload-rules
+sudo udevadm trigger --action=add --subsystem-match=misc --sysname-match=uinput
+```
+
+For USB on Ubuntu or Debian, add yourself to the serial device group with `sudo usermod -aG dialout "$(id -un)"`. For Bluetooth, install BlueZ if needed (`sudo apt install bluez`), turn on Bluetooth in desktop settings, and approve pairing if prompted. Log out and back in after changing group membership.
+
+```sh
+.venv/bin/python desktop/head_mouse.py --diagnose
+.venv/bin/python desktop/head_mouse.py
+```
+
+Select USB or Bluetooth, click **Find device**, select the XIAO and connect. USB devices typically appear as `/dev/ttyACM0`. Use **Hold still**, **Turn right** and **Nod down** in order and follow the live prompts. Use **Start practice** to verify directions, then pause practice and turn on **Computer control**. Turn it off in the window, press Esc while the window has focus, disconnect, or close the window to stop. Linux dwell uses movement from the head sensor, so an external mouse or touchpad does not reset its timer.
+
+### Top-bar menu and pointer badge on Ubuntu GNOME 50
+
+The optional GNOME Shell extension adds a mouse icon to the top bar. Use it to change the action, control set or click method, pause or enable pointer control, recenter, calibrate, disconnect or reopen the full setup window. Closing the setup window hides it while the top-bar menu is available. Use **Quit Head Mouse** in the menu to exit.
+
+The extension also shows the current action beside the pointer. The ring fills as a dwell click approaches, and the badge shows when a drag is held or when recentering. It disappears when computer control is paused and lets clicks pass through. Both features work with XIAO and AirPods.
+
+From the repository folder, install the extension and the application launcher:
+
+```sh
+.venv/bin/python desktop/install_gnome_extension.py
+```
+
+If you use a custom startup script, pass it with `--launcher /absolute/path/to/launcher`. Sign out of Ubuntu and back in after installing or updating the extension. For a first installation, enable it:
+
+```sh
+gnome-extensions enable head-mouse-badge@carneym.github
+```
+
+Use the top-bar mouse icon to open Head Mouse. Leave **Mode icon + timer** checked if you want the badge beside the pointer during computer control.
+
+### AirPods Pro on Linux (experimental)
+
+1. Pair the earbuds in Ubuntu Bluetooth settings. Put both earbuds in and connect them if Ubuntu has not connected already.
+2. In Head Mouse, choose **AirPods Pro**, click **Find device**, select the pair, and click **Connect AirPods Pro**.
+3. When motion readings appear, complete **Hold still**, **Turn right**, and **Nod down**. Start practice and check both directions before enabling computer control.
+
+AirPods use the existing movement, dwell click, drag, scroll, and gesture controls. XIAO mouth-sound clicking uses the XIAO firmware's microphone stream. AirPods use dwell clicking. Calibrate again after each connection. Head Mouse stops control if readings go stale or it detects a change in the primary earbud or wearing state. The saved XIAO calibration is kept separately from the AirPods session.
+
+This Linux backend targets the SensorDataWX protocol documented on AirPods Pro 2. Other AirPods Pro models and firmware may behave differently, and the Head Mouse integration still needs hardware verification. If Ubuntu sees the earbuds but the app gets no motion, wear both earbuds, reconnect them in Ubuntu, and close other apps that use the AirPods accessory connection. The on-wire format and motion units are described in [MousePods](https://github.com/starman-tech/Mousepods/blob/main/docs/DISCOVERIES.md) and [Auricle](https://github.com/AlexAli29/auricle/blob/main/docs/PROTOCOL.md).
+
+## Run from source on macOS
 
 The tested development environment is **arm64 Python 3.14 with Tk on macOS**. Install Python/Tk first and verify Tk with `python3.14 -m tkinter`.
 
@@ -183,7 +247,7 @@ Tests and component checks do not replace real-device testing of comfort, direct
 
 | Folder | Contents |
 | --- | --- |
-| `desktop/` | Mac app, motion/click processing, menu helper, calibration overlay and tests |
+| `desktop/` | macOS and Linux apps, motion/click processing, menu helper, calibration overlay and tests |
 | `firmware/xiao_head_mouse/` | Current XIAO Sense USB/Bluetooth firmware |
 | `firmware/head_mouse/` | Original Nano/MPU-6050 prototype |
 | `packaging/` | Standalone app/installer build, verification, icons and dependency notices/sources |
