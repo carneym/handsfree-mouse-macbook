@@ -93,7 +93,7 @@ class GnomeMenu:
         elif action == "calibrate":
             app.show_setup()
             if self.fresh() and not app.capture:
-                app.start_capture("zero")
+                app.open_animated_calibration()
         elif action == "disconnect" and app.feed:
             app.disconnect("Disconnected.")
         elif action == "quit":

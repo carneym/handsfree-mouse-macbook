@@ -60,6 +60,7 @@ class HeadMouse:
         self.last_sample = None
         self.capture = None
         self.guided = None
+        self.animated_calibration = None
         self.bias = self.right = self.motion = self.mouse = None
         self.active = False
         self.down = None
@@ -190,6 +191,10 @@ class HeadMouse:
         self.rezero_button.grid(row=3, column=0, sticky="w", pady=(8, 0))
         self.cancel_button = ttk.Button(calibration, text="Cancel capture", command=self.cancel_capture)
         self.cancel_button.grid(row=3, column=2, sticky="e", pady=(8, 0))
+        if sys.platform == "linux":
+            self.guided_button = ttk.Button(calibration, text="Guided calibration…",
+                                            command=self.open_animated_calibration)
+            self.guided_button.grid(row=3, column=1, pady=(8, 0))
 
         movement = ttk.LabelFrame(panel, text="2  Try the movement", padding=12)
         movement.grid(row=3, column=0, sticky="ew", pady=12)
@@ -320,17 +325,26 @@ class HeadMouse:
     def guided_running(self):
         return bool(getattr(self, "guided", None) and self.guided.running)
 
+    def open_animated_calibration(self):
+        if self.animated_calibration is not None:
+            self.animated_calibration.window.lift()
+            return
+        if self.start_guided():
+            from animated_calibration import AnimatedCalibration
+            self.animated_calibration = AnimatedCalibration(self)
+
     def start_guided(self):
         now = time.monotonic()
         if not self.feed or self.last_rx is None or now - self.last_rx > STALE_AFTER:
-            self.notice.set("Connect the XIAO and wait for fresh readings before calibrating.")
-            return
+            self.notice.set("Connect your device and wait for fresh readings before calibrating.")
+            return False
         self.pause()
         self.capture = None
         self.rezero = False
-        self.guided = GuidedCalibration(now)
+        self.guided = GuidedCalibration(now, min_still_samples=34 if self.connection_name() == AIRPODS else 60)
         self.notice.set("Guided calibration started. Look at the centre of the screen.")
         self.update_buttons()
+        return True
 
     def retry_guided(self):
         if (getattr(self, "guided", None) and self.guided.phase == "error"
@@ -349,6 +363,10 @@ class HeadMouse:
         self.toggle_computer()
 
     def dismiss_guided(self):
+        dialog = getattr(self, "animated_calibration", None)
+        if dialog is not None:
+            self.animated_calibration = None
+            dialog.close()
         if getattr(self, "guided", None):
             finished = self.guided.phase == "done"
             self.guided = None
@@ -1053,6 +1071,7 @@ class HeadMouse:
         if getattr(self, "_closing", False):
             return
         self._closing = True
+        self.dismiss_guided()
         if self.menu_bar:
             self.menu_bar.close()
             self.menu_bar = None
@@ -1066,6 +1085,10 @@ class HeadMouse:
 
     def update_buttons(self):
         ready = self.last_rx is not None and self.capture is None and not self.active and not self.recentering and not self.guided_running
+        if hasattr(self, "guided_button"):
+            can_start = (self.last_rx is not None and not self.capture and not self.recentering
+                         and not self.guided_running)
+            self.guided_button.configure(state="normal" if can_start else "disabled")
         for button, available in zip(
             self.calibration,
             (True, self.bias is not None, self.bias is not None and self.right is not None),
@@ -1313,12 +1336,14 @@ class HeadMouse:
                 if self.motion:
                     self.notice.set("Readings restored. Press Start when ready.")
                 elif self.connection_name() == AIRPODS:
-                    self.notice.set("AirPods motion ready. Start with Hold still, then Turn right and Nod down.")
+                    self.notice.set("AirPods motion ready. Open Guided calibration to begin.")
                 elif self.right is not None and self.down is not None:
                     self.notice.set("Saved mounting loaded. Click Re-zero drift and hold still. "
                                     "Repeat all three steps if the mounting changed.")
                 else:
-                    self.notice.set("XIAO connected. Click 1. Hold still to begin calibration.")
+                    self.notice.set("XIAO connected. Open Guided calibration to begin."
+                                    if hasattr(self, "guided_button") else
+                                    "XIAO connected. Click 1. Hold still to begin calibration.")
                 self.connection_status.set("AirPods Pro · connected" if self.connection_name() == AIRPODS else
                                            f"{self.connection_name()} · XIAO connected")
                 self.update_buttons()

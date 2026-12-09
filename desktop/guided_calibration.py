@@ -7,7 +7,8 @@ SUCCESS_NOTE = 'Click "Turn on computer control" to begin using mouse.'
 
 
 class GuidedCalibration:
-    def __init__(self, now):
+    def __init__(self, now, *, min_still_samples=60):
+        self.min_still_samples = min_still_samples
         self.phase = 'look'
         self.step = 'zero'
         self.started = now
@@ -55,7 +56,7 @@ class GuidedCalibration:
             return
         try:
             if self.step == 'zero':
-                self.bias = zero_gyro(self.samples)
+                self.bias = zero_gyro(self.samples, min_samples=self.min_still_samples)
                 self.countdown(now, 'right')
             elif self.step == 'right':
                 self.right = gesture_axis(self.samples, self.bias)
@@ -84,7 +85,7 @@ class GuidedCalibration:
 
     def retry(self, now):
         if self.restart_required:
-            self.__init__(now)
+            self.__init__(now, min_still_samples=self.min_still_samples)
         else:
             self.countdown(now, self.step)
 
