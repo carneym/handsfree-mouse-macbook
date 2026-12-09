@@ -97,6 +97,14 @@ Sound detection uses short transient/envelope measurements, not a trained speech
 
 The XIAO microphone runs only when Sound mode or sound testing requests it. Firmware sends short summaries such as peak and RMS levels. **Raw audio is not transmitted, recorded or uploaded by the application.** The computer’s microphone is not used.
 
+### Sip-and-puff click prototype
+
+A passive sip-and-puff switch is a design option for an intentional click. The [Origin Instruments passive switch](https://www.orin.com/access/sip-puff/) provides separate normally open sip and puff contacts through 3.5 mm jacks. The headset kit positions the mouthpiece on a wearable boom. The gooseneck kit clamps to a desk and is a way to test reach and comfort before mounting anything on the glasses.
+
+For a bench prototype, connect the passive puff contact between XIAO **D0** and **GND**, with D0 configured as `INPUT_PULLUP`. A momentary pushbutton can stand in for the pressure switch. The proposed firmware would send one debounced event per press and re-arm after release. A proposed **Switch** click method would trigger the current Head Mouse action, including click, double click, right click or drag pickup and release. Bench-test that holding the switch produces one event, and check in Practice that puffing does not move the pointer away from the target.
+
+The XIAO firmware and Head Mouse app still need switch-event support for this wiring. The manufacturer's USB Breeze can act as a regular mouse button on Linux for a basic puff-to-click trial.
+
 ## Run on Linux
 
 The same XIAO Sense firmware works with the Linux source launcher. The app opens a setup window on Linux and uses a virtual mouse for Wayland and X11. The setup window provides the calibration prompts, mode and dwell status. On Ubuntu GNOME 50, you can also install the pointer badge described below.
@@ -128,7 +136,7 @@ For USB on Ubuntu or Debian, add yourself to the serial device group with `sudo 
 .venv/bin/python desktop/head_mouse.py
 ```
 
-Select USB or Bluetooth, click **Find device**, select the XIAO and connect. USB devices typically appear as `/dev/ttyACM0`. Use **Hold still**, **Turn right** and **Nod down** in order and follow the live prompts. Use **Start practice** to verify directions, then pause practice and turn on **Computer control**. Turn it off in the window, press Esc while the window has focus, disconnect, or close the window to stop. Linux dwell uses movement from the head sensor, so an external mouse or touchpad does not reset its timer.
+Select USB or Bluetooth, click **Find device**, select the XIAO and connect. USB devices typically appear as `/dev/ttyACM0`. Select **Guided calibration…** and copy the animated head as it holds still, turns right and nods down. Wait for the countdown before each movement and hold the final pose until the progress bar fills. The three manual calibration buttons are also available. Use **Start practice** to verify directions, then pause practice and turn on **Computer control**. Turn it off in the window, press Esc while the window has focus, disconnect, or close the window to stop. Linux dwell uses movement from the head sensor, so an external mouse or touchpad does not reset its timer.
 
 ### Top-bar menu and pointer badge on Ubuntu GNOME 50
 
@@ -154,7 +162,7 @@ Use the top-bar mouse icon to open Head Mouse. Leave **Mode icon + timer** check
 
 1. Pair the earbuds in Ubuntu Bluetooth settings. Put both earbuds in and connect them if Ubuntu has not connected already.
 2. In Head Mouse, choose **AirPods Pro**, click **Find device**, select the pair, and click **Connect AirPods Pro**.
-3. When motion readings appear, complete **Hold still**, **Turn right**, and **Nod down**. Start practice and check both directions before enabling computer control.
+3. When motion readings appear, open **Guided calibration…** and follow the animated head. Start practice and check both directions before enabling computer control.
 
 AirPods use the existing movement, dwell click, drag, scroll, and gesture controls. XIAO mouth-sound clicking uses the XIAO firmware's microphone stream. AirPods use dwell clicking. Calibrate again after each connection. Head Mouse stops control if readings go stale or it detects a change in the primary earbud or wearing state. The saved XIAO calibration is kept separately from the AirPods session.
 
